@@ -15,7 +15,7 @@
 1. 先按主 [README](../README.md) 把 OpenMusic 的 Python 环境装好（`.venv` 里有依赖，`songs/` 里有歌，能双击 `OpenMusic.command` 打开工作台）。
 2. 让 DeepSeek Harness 里的 agent 安装这个 bundle（二选一）：
 
-   > 用 plugin_manager 安装 https://github.com/Lihan-Zhong/OpenMusic/releases/download/dsh-v0.3.0/openmusic-dsh-0.3.0.tgz
+   > 用 plugin_manager 安装 https://github.com/Lihan-Zhong/OpenMusic/releases/download/dsh-v0.3.1/openmusic-dsh-0.3.1.tgz
 
    或者先克隆仓库，装本地目录：
 
@@ -58,7 +58,7 @@
    只有实在打不开终端时（例如 Linux 无图形界面），才退回到后台子进程，日志在 `.cache/dsh-openmusic/workbench.log`。
 2. DSH 页面请求 `/openmusic/...` 时，插件的 Host 半代理到工作台：`/openmusic/app` → `/app`，
    `/openmusic/api/*` → `/api/*`，`/openmusic/outputs/*` → `/outputs/*`。代理只做三件事：改写页面里的绝对路径、去掉
-   `X-Frame-Options` / `frame-ancestors`、把 `/api/gp` 请求里的 `openmusic/` 前缀去掉。`app.py` 完全不知道自己在被嵌入。
+   `X-Frame-Options` / `frame-ancestors`、把 `/api/gp` 和 `/api/notes` 请求里的 `openmusic/` 前缀去掉。`app.py` 完全不知道自己在被嵌入。
 3. 通过工作台的本地接口操作：`GET /api/state`、`POST /api/run`、`POST /api/upload`、`POST /api/gp`。
    这些接口本来只接受本机请求和 `X-OpenMusic` 头，插件在 Host 进程里调用，和网页用的是同一套。
 4. 不往歌文件夹里写额外文件；只有 `openmusic_export_gp` 会把生成的谱写到 `outputs/_dsh_gp/`（已在 `.gitignore` 里）。
@@ -86,7 +86,7 @@
 
 ## 开发
 
-代理对页面的改写（`/api/`、`/outputs/`、播放器的「工作台」链接、`/api/gp` 的 root 前缀）有单元测试，不需要任何依赖：
+代理对页面的改写（`/api/`、`/outputs/`、播放器的「工作台」链接、`/api/gp` 和 `/api/notes` 的 root 前缀）有单元测试，不需要任何依赖：
 
 ```bash
 node --test test/*.test.mjs     # 或在 dsh/ 里 pnpm test
@@ -103,7 +103,7 @@ A DeepSeek Harness bundle for OpenMusic. It puts the **installed** app into a DS
 1. Install OpenMusic's Python environment first (see the main [README](../README.en.md)); the `.venv` must exist and `OpenMusic.command` must be able to start the workbench.
 2. Ask the agent in DeepSeek Harness to install the bundle (either way):
 
-   > Install https://github.com/Lihan-Zhong/OpenMusic/releases/download/dsh-v0.3.0/openmusic-dsh-0.3.0.tgz as a bundle with plugin_manager.
+   > Install https://github.com/Lihan-Zhong/OpenMusic/releases/download/dsh-v0.3.1/openmusic-dsh-0.3.1.tgz as a bundle with plugin_manager.
 
    or, from a clone:
 
@@ -124,7 +124,7 @@ A sidebar **OpenMusic** icon opens a full page in the Harness; inside it is the 
 
 ### How it works
 
-It probes ports 8780–8799 for a running workbench. If there is none, it opens a Terminal (macOS) or cmd (Windows) window that runs `experiments/app.py --no-browser` with the project's `.venv` Python — a normal foreground process the user stops with Ctrl+C; the Harness does not close it. Only when no terminal can be opened does it fall back to a hidden child (log: `.cache/dsh-openmusic/workbench.log`). Requests for `/openmusic/app`, `/openmusic/api/*` and `/openmusic/outputs/*` are proxied to `/app`, `/api/*` and `/outputs/*`; the proxy rewrites root-absolute URLs, strips `X-Frame-Options` / `frame-ancestors`, and removes the `openmusic/` prefix from the player's `/api/gp` body. `app.py` is untouched and does not know it is embedded.
+It probes ports 8780–8799 for a running workbench. If there is none, it opens a Terminal (macOS) or cmd (Windows) window that runs `experiments/app.py --no-browser` with the project's `.venv` Python — a normal foreground process the user stops with Ctrl+C; the Harness does not close it. Only when no terminal can be opened does it fall back to a hidden child (log: `.cache/dsh-openmusic/workbench.log`). Requests for `/openmusic/app`, `/openmusic/api/*` and `/openmusic/outputs/*` are proxied to `/app`, `/api/*` and `/outputs/*`; the proxy rewrites root-absolute URLs, strips `X-Frame-Options` / `frame-ancestors`, and removes the `openmusic/` prefix from the player's `/api/gp` and `/api/notes` bodies. `app.py` is untouched and does not know it is embedded.
 
 ### Limits
 
@@ -132,7 +132,7 @@ The page needs the OpenMusic Python environment and a running workbench. When no
 
 ### Development
 
-The proxy rewrites (`/api/`, `/outputs/`, the player's workbench link, the `/api/gp` root prefix) have unit tests
+The proxy rewrites (`/api/`, `/outputs/`, the player's workbench link, the `/api/gp` and `/api/notes` root prefix) have unit tests
 and need no dependencies:
 
 ```bash

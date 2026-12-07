@@ -7,6 +7,7 @@ test("rewriteHtml prefixes API, static files and the player's workbench link", (
     "<a id=home href=\"/?lang=zh\">workbench</a>",
     "<script>fetch('/api/state')</script>",
     "<script>post('/api/gp', body)</script>",
+    "<script>fetch('/api/notes', options)</script>",
     "<a href=\"/outputs/roformer_sw_full/player.html\">player</a>",
     "<script src=\"/outputs/x/_player/wavesurfer.esm.js\"></script>",
   ].join("\n");
@@ -14,6 +15,7 @@ test("rewriteHtml prefixes API, static files and the player's workbench link", (
   assert.match(out, /href="\/openmusic\/app\?lang=zh"/);
   assert.match(out, /fetch\('\/openmusic\/api\/state'\)/);
   assert.match(out, /post\('\/openmusic\/api\/gp'/);
+  assert.match(out, /fetch\('\/openmusic\/api\/notes'/);
   assert.match(out, /href="\/openmusic\/outputs\/roformer_sw_full\/player\.html"/);
   assert.match(out, /src="\/openmusic\/outputs\/x\/_player\/wavesurfer\.esm\.js"/);
   assert.doesNotMatch(out, /["'`]\/api\//);
@@ -49,4 +51,9 @@ test("rewriteGpBody strips only the proxy prefix from the player's root", () => 
 
   const notJson = Buffer.from("not json");
   assert.equal(rewriteGpBody(notJson), notJson, "a non-JSON body is forwarded untouched");
+});
+
+test("rewriteGpBody serves /api/notes too: only the root changes, the edited notes stay as they are", () => {
+  const body = { root: "openmusic/outputs/mp3", song: "x", action: "save", stem: "bass", notes: [[1.5, 2.25, 40, 90]] };
+  assert.deepEqual(JSON.parse(rewriteGpBody(Buffer.from(JSON.stringify(body))).toString()), { ...body, root: "outputs/mp3" });
 });

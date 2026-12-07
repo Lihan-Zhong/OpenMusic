@@ -579,7 +579,7 @@ async function forwardToWorkbench(request, target, upstreamPath) {
   let body;
   if (request.method !== "GET" && request.method !== "HEAD") {
     body = Buffer.from(await request.arrayBuffer());
-    if (upstreamPath === "/api/gp") body = rewriteGpBody(body);
+    if (upstreamPath === "/api/gp" || upstreamPath === "/api/notes") body = rewriteGpBody(body);
   }
 
   const slow = upstreamPath === "/api/gp" || upstreamPath.startsWith("/api/upload");

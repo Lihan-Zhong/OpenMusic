@@ -18,7 +18,7 @@ export function rewriteJson(text) {
 
 /**
  * The player names its library as "outputs/<library>"; through the proxy it arrives as
- * "openmusic/outputs/<library>", while /api/gp expects the path relative to the project.
+ * "openmusic/outputs/<library>", while /api/gp and /api/notes expect the path relative to the project.
  */
 export function rewriteGpBody(buffer) {
   try {

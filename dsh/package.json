@@ -1,6 +1,6 @@
 {
   "name": "openmusic-dsh",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Drive the local OpenMusic practice and transcription pipeline from a DeepSeek Harness session",
   "type": "module",
