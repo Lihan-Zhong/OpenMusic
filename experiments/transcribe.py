@@ -13,6 +13,11 @@ For each <stems_root>/<song>/ folder, every stem with audible content gets
 Near-silent stems (e.g. an empty piano stem) are skipped, and old outputs of them removed. Outputs newer than
 both the stem and analysis.json are kept unless --force.
 
+Notes fixed by hand in the practice player are saved by the workbench as <song>/transcription/<stem>.edited.json
+(same format; the files above stay as they are) and written as <stem>.edited.mid with the same tempo map, by
+--edited (which does only that) and at the end of every run, so the MIDI follows a new analysis:
+    python experiments/transcribe.py outputs/mp3 --song "Carsick Cars - 中南海" --stems bass --edited
+
 Drums: drums.py finds the hits of the drum stem (kick, snare, three toms, closed and open hi-hat, crash, ride)
 and drums.mid is a General MIDI drum track on channel 10 (kick 36, snare 38, toms 50 / 47 / 43, hi-hat 42 / 46,
 crash 49, ride 51), so Guitar Pro / MuseScore open it as a drum kit; each hit is 0.1 s long. Its notes.json has
@@ -464,6 +469,30 @@ def transcribe_song(song_dir, stems, wanted, force=False, drums_choice="auto"):
         span = "-".join(librosa.midi_to_note(p, unicode=False) for p in pitch_range) or "no notes"
         scaled = f", thresholds x{used['scale']:.2f} (Basic Pitch was unsure)" if used.get("scale", 1) < 1 else ""
         print(f"  {stem}: {len(notes)} notes, {span}{scaled}, {time.perf_counter() - start:.1f} s")
+    write_edited_midi(song_dir, [s for s in wanted if s in stems])
+
+
+def write_edited_midi(song_dir, stems):
+    """transcription/<stem>.edited.mid from <stem>.edited.json, the notes fixed by hand in the practice player,
+    with the same tempo map as <stem>.mid; one whose .edited.json is gone (put back to the automatic notes) is
+    removed."""
+    tdir = song_dir / "transcription"
+    analysis = read_analysis(song_dir)
+    knots, signatures, _ = tempo_map(analysis)
+    key = mido_key((analysis or {}).get("key"))
+    for stem in stems:
+        src, mid = tdir / f"{stem}.edited.json", tdir / f"{stem}.edited.mid"
+        if not src.is_file():
+            if mid.is_file():
+                mid.unlink()
+                print(f"  {stem}: removed {mid.name} (no edited notes)")
+            continue
+        notes = [(float(s), float(e), int(p), int(v))
+                 for s, e, p, v in json.loads(src.read_text(encoding="utf-8")).get("notes") or []]
+        tmp = mid.with_name(mid.name + ".tmp")   # the workbench may be saving the same stem: replace, never mix
+        write_midi(tmp, notes, stem, knots, signatures, key)
+        tmp.replace(mid)
+        print(f"  {stem}: {mid.name}, {len(notes)} notes fixed by hand")
 
 
 def main():
@@ -479,6 +508,8 @@ def main():
                                                     "implies --force); lower finds more notes")
     parser.add_argument("--frame", type=float, help="Basic Pitch note threshold for these pitched stems (0-1; "
                                                     "implies --force); lower finds more and longer notes")
+    parser.add_argument("--edited", action="store_true", help="only write <stem>.edited.mid from the notes fixed "
+                                                              "by hand in the practice player (<stem>.edited.json)")
     args = parser.parse_args()
     wanted = [s.strip() for s in args.stems.split(",") if s.strip()]
     unknown = [s for s in wanted if s not in STEM_NAMES]
@@ -496,6 +527,12 @@ def main():
     song_dirs = sorted(p for p in args.stems_root.iterdir() if p.is_dir())
     if args.song:
         song_dirs = [p for p in song_dirs if p.name == args.song]
+    if args.edited:
+        if not song_dirs:
+            raise SystemExit(f"no song folder matched under {args.stems_root}")
+        for song_dir in song_dirs:
+            write_edited_midi(song_dir, wanted)
+        return
     done = 0
     for song_dir in song_dirs:
         stems = find_stems(song_dir)

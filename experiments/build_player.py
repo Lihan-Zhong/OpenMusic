@@ -8,8 +8,11 @@ analyze.py / transcribe.py have run, tempo, key, a chord lane and a piano roll o
 
 Reads <stems_root>/<song>/{vocals,drums,bass,guitar,piano,other}.{mp3,flac,wav} and, if present,
 <song>/analysis.json, <song>/transcription/<stem>.{notes.json,mid} and <song>/transcription/<song>.gp
-(export_gp.py). Re-run it after adding songs or running the analysis. The libraries are vendored in
-experiments/vendor/ and copied to <stems_root>/_player/:
+(export_gp.py). Re-run it after adding songs or running the analysis.
+Opened from the workbench (experiments/app.py), the roll can be edited ("允许编辑"): notes are added, moved,
+resized and deleted with the mouse, snapped to 16ths of the detected beats, and saved by the workbench as
+<stem>.edited.json and <stem>.edited.mid (POST /api/notes), which the page then shows and links instead.
+The libraries are vendored in experiments/vendor/ and copied to <stems_root>/_player/:
 Signalsmith Stretch 1.3.2 (MIT) does the time-stretch and pitch shift, wavesurfer.js 7.12.12 (BSD-3-Clause)
 draws the waveform, the regions and the time ruler. Serve the folder over http and open player.html
 (browsers only run the audio worklet from http://, not from file://):
@@ -85,6 +88,17 @@ TEXT = {
         "drag": "在波形上拖动：", "drag_loop": "设 A-B 循环", "drag_speed": "新建变速段",
         "snap": "对齐到", "snap_bar": "小节", "snap_beat": "拍", "snap_off": "不对齐", "zoom": "波形缩放",
         "notes_of": "扒谱：", "notes_none": "不显示", "span": "卷帘范围", "seconds": "{n} 秒", "now_notes": "正在响：",
+        "edit": "允许编辑", "edit_title": "直接在卷帘上改扒错的音符：改动自动存进工作台，下载 Guitar Pro 谱和 MIDI 都用改过的版本",
+        "edited": "已手动修改", "edit_saving": "保存中…", "edit_saved": "已保存", "edit_err": "没保存上：{msg}",
+        "edit_warn": "音符已保存，MIDI 没更新：{msg}",
+        "edit_reset": "恢复自动识别", "edit_reset_title": "撤掉这一轨的手动修改，换回自动扒的音符（修改会留一份备份）",
+        "edit_reset_confirm": "把「{stem}」换回自动扒的音符？你的修改会在这首歌的 transcription 文件夹里留一份备份，"
+                              "也可以马上按 ⌘Z（Windows 上是 Ctrl+Z）撤销。",
+        "edit_hint": "点空白处加音符（按住往右拖定长短） · 拖音符改音高、挪位置 · 拖音符右端改长短 · Delete 删除 · "
+                     "↑ ↓ 移半音 · ⌘Z / Ctrl+Z 撤销 · 按住 Option / Alt 拖就不对齐十六分音符 · "
+                     "滚轮上下翻音高、左右翻时间，点小节号跳过去 · 改动自动保存",
+        "edit_hint_drums": "点空白处加一下 · 拖动换鼓件、挪位置 · Delete 删除 · ↑ ↓ 换鼓件 · ⌘Z / Ctrl+Z 撤销 · "
+                           "按住 Option / Alt 拖就不对齐十六分音符 · 滚轮左右翻时间，点小节号跳过去 · 改动自动保存",
         "kit": {"49": "强音镲", "51": "叮叮镲", "46": "开镲", "42": "踩镲", "50": "一嗵", "47": "二嗵",
                 "43": "落地嗵", "38": "军鼓", "36": "底鼓"},
         "mixer": "分轨音量", "master": "总音量", "mute": "静音", "solo": "独奏",
@@ -168,6 +182,21 @@ TEXT = {
         "drag": "Drag on the waveform to:", "drag_loop": "Set A-B loop", "drag_speed": "New speed region",
         "snap": "Snap to", "snap_bar": "bars", "snap_beat": "beats", "snap_off": "off", "zoom": "Waveform zoom",
         "notes_of": "Transcription:", "notes_none": "Hide", "span": "Roll width", "seconds": "{n} s", "now_notes": "Sounding: ",
+        "edit": "Edit notes", "edit_title": "Fix wrong notes right on the roll: changes are saved in the workbench, "
+                                            "and the Guitar Pro and MIDI downloads use them",
+        "edited": "edited by hand", "edit_saving": "saving…", "edit_saved": "saved", "edit_err": "not saved: {msg}",
+        "edit_warn": "notes saved, MIDI not updated: {msg}",
+        "edit_reset": "Back to automatic", "edit_reset_title": "Drop this stem's hand edits and bring back the "
+                                                              "automatic notes (a backup of the edits is kept)",
+        "edit_reset_confirm": "Bring back the automatic notes of “{stem}”? Your edits are kept as a backup in the "
+                              "song's transcription folder, and ⌘Z (Ctrl+Z on Windows) right away undoes this.",
+        "edit_hint": "Click empty space to add a note (drag right for its length) · drag a note to change its pitch or "
+                     "time · drag its right end to change its length · Delete removes · ↑ ↓ a semitone · "
+                     "⌘Z / Ctrl+Z undo · hold Option / Alt to leave the 16th grid · the wheel scrolls pitch and "
+                     "time, click a bar number to go there · saved as you go",
+        "edit_hint_drums": "Click empty space to add a hit · drag to change the drum or the time · Delete removes · "
+                           "↑ ↓ change the drum · ⌘Z / Ctrl+Z undo · hold Option / Alt to leave the 16th grid · the "
+                           "wheel scrolls time, click a bar number to go there · saved as you go",
         "kit": {"49": "Crash", "51": "Ride", "46": "Open hi-hat", "42": "Hi-hat", "50": "High tom", "47": "Mid tom",
                 "43": "Floor tom", "38": "Snare", "36": "Kick"},
         "mixer": "Stem volumes", "master": "Master", "mute": "Mute", "solo": "Solo",
@@ -232,6 +261,9 @@ def find_songs(root):
         if not stems:
             continue
         found = lambda rel: (folder / rel).exists()  # noqa: E731
+        # the MIDI of notes fixed by hand in the player (the workbench writes it) wins over the transcribed one
+        midi = lambda stem: next((quote(f"transcription/{n}") for n in (f"{stem}.edited.mid", f"{stem}.mid")  # noqa: E731
+                                  if found(f"transcription/{n}")), None)
         songs.append({
             "name": folder.name,
             "base": quote(folder.name) + "/",
@@ -239,8 +271,8 @@ def find_songs(root):
             "analysis": "analysis.json" if found("analysis.json") else None,
             "notes": {s["name"]: quote(f"transcription/{s['name']}.notes.json") for s in stems
                       if found(f"transcription/{s['name']}.notes.json")},
-            "midi": {s["name"]: quote(f"transcription/{s['name']}.mid") for s in stems
-                     if found(f"transcription/{s['name']}.mid")},
+            "midi": {s["name"]: midi(s["name"]) for s in stems if midi(s["name"])},
+            "edits": [s["name"] for s in stems if found(f"transcription/{s['name']}.edited.json")],
             "gp": quote(f"transcription/{folder.name}.gp") if found(f"transcription/{folder.name}.gp") else None,
         })
     return songs
@@ -356,6 +388,9 @@ input[type=range] { accent-color: var(--accent); }
 .tools { margin-top: 8px; font-size: 13px; }
 #detail { display: block; width: 100%; height: 300px; margin-top: 10px; border-radius: 8px; background: var(--panel2); cursor: pointer; }
 #detail.short { height: 74px; }
+#detail.editing { touch-action: none; }
+#edit-state.err { color: var(--warn); }
+#edit-reset { padding: 2px 8px; font-size: 12.5px; }
 .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
   position: sticky; top: 0; z-index: 20; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
 #play { min-width: 7.5em; min-height: 36px; font-weight: 650; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -481,10 +516,14 @@ code { background: var(--panel2); padding: 1px 4px; border-radius: 4px; }
     <canvas id="detail"></canvas>
     <div class="row tools" id="detail-tools">
       <label id="roll-box"><span id="l-notes"></span> <select id="roll"></select></label>
+      <label id="edit-box" hidden><input type="checkbox" id="edit"> <span id="l-edit"></span></label>
+      <span id="edit-state" class="hint"></span>
+      <button id="edit-reset" hidden></button>
       <label><span id="l-span"></span> <input type="range" id="span" min="3" max="30" step="1" value="10"> <span id="span-v"></span></label>
       <span id="roll-midi"></span>
       <span id="roll-gp"></span>
     </div>
+    <p id="edit-hint" class="hint" hidden></p>
     <p id="no-notes" class="hint" hidden></p>
     <p id="shortcuts" class="hint"></p>
   </section>
@@ -588,6 +627,17 @@ const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode: settings are not kept */ } },
 };
+// the page's library folder as the workbench names it ("outputs/mp3"; through the DSH proxy
+// "openmusic/outputs/mp3", whose prefix the proxy takes off again)
+const libRoot = () => decodeURIComponent(location.pathname.replace(/[^/]*$/, '').replace(/^\//, '').replace(/\/$/, ''));
+// the workbench's POST /api/notes: list, save or reset the notes fixed by hand in this player
+async function postNotes(body) {
+  const r = await fetch('/api/notes', {method: 'POST', headers: {'X-OpenMusic': '1', 'Content-Type': 'application/json'},
+    body: JSON.stringify({root: libRoot(), ...body})});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || data.error || String(r.status));
+  return data;
+}
 function setStatus(msg, isError = false) { const el = $('status'); el.textContent = msg; el.classList.toggle('err', isError); }
 
 // ---------- audio engine -----------------------------------------------------------------------------------
@@ -952,6 +1002,7 @@ function labelStatic() {
   t('l-pos', T.position); t('l-key', T.key); t('l-chord', T.chord);
   t('l-drag', T.drag); t('l-drag-loop', T.drag_loop); t('l-drag-speed', T.drag_speed); t('l-snap', T.snap);
   t('l-zoom', T.zoom); t('l-notes', T.notes_of); t('l-span', T.span);
+  t('l-edit', T.edit); tip('edit-box', T.edit_title); t('edit-reset', T.edit_reset); tip('edit-reset', T.edit_reset_title);
   tip('play', T.play_title); t('back', T.back); tip('back', T.back_title); t('l-loop', T.loop); tip('loop-box', T.loop_title);
   t('loop-clear', T.loop_clear); tip('loop-clear', T.loop_clear_title);
   t('set-a', T.set_a); tip('set-a', T.set_a_title); t('set-b', T.set_b); tip('set-b', T.set_b_title);
@@ -976,9 +1027,13 @@ async function main() {
   document.title = song.name + ' · ' + document.title;
   const ctx = new AudioContext({sampleRate: 44100, latencyHint: 'playback'});
   const analysisP = song.analysis ? fetch(song.base + song.analysis).then(r => r.ok ? r.json() : null).catch(() => null) : null;
+  // opened from the workbench: the stems fixed by hand since this page was built, and the MIDI files to link
+  const editsP = document.getElementById('home').hidden ? null : postNotes({action: 'list', song: song.name}).catch(() => null);
   const engine = await createEngine(ctx, song.stems.length, params.get('engine') || CFG.engine);
   const loaded = await loadStems(song, engine, i => setStatus(fill(T.loading, {i: i + 1, n: song.stems.length, stem: T.stems[song.stems[i].name]})));
   const analysis = await analysisP;
+  const edits = await editsP;
+  if (edits) Object.assign(song, {edits: edits.edited, midi: edits.midi});
   const mb = Math.round(loaded.duration * ctx.sampleRate * 8 * song.stems.length / 1e6);
   setStatus(fill(T.loaded, {n: song.stems.length, dur: fmtTime(loaded.duration).replace(/\.\d$/, ''), mb}));
   const rhythm = readRhythm(analysis);
@@ -1333,7 +1388,7 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
 
   // ---- mixer
   const box = $('stems');
-  const strips = [];
+  const strips = [], midiLinks = {};   // midiLinks: the mixer's MIDI link of each stem
   function applyGains() {
     const anySolo = stems.some(s => s.solo), t = ctx.currentTime;
     engine.setAudible(stems.map(s => !s.mute && (!anySolo || s.solo) && s.db > MIN_DB));
@@ -1369,7 +1424,7 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
     f.setAttribute('aria-label', (T.stems[s.name] || s.name) + ' dB');
     if (song.midi[s.name]) {
       const a = document.createElement('a'); a.href = song.base + song.midi[s.name]; a.download = song.name + ' - ' + s.name + '.mid';
-      a.textContent = T.midi; a.title = T.midi_title; row.querySelector('.midi').append(a);
+      a.textContent = T.midi; a.title = T.midi_title; row.querySelector('.midi').append(a); midiLinks[s.name] = a;
     }
     const strip = row.querySelector('.strip');
     if (loaded.strips[i].reduce((m, v) => Math.max(m, v), 0) < 10 ** (-50 / 20)) {   // below -50 dBFS throughout
@@ -1474,9 +1529,8 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
     const name = song.name + ' (' + label.replace(/[\\/:*?"<>|]/g, '-') + ').gp';
     $('gp-status').textContent = T.gp_busy; $('gp-go').disabled = true;
     try {
-      const root = location.pathname.replace(/[^/]*$/, '').replace(/^\//, '').replace(/\/$/, '');
       const r = await fetch('/api/gp', {method: 'POST', headers: {'X-OpenMusic': '1', 'Content-Type': 'application/json'},
-        body: JSON.stringify({root: decodeURIComponent(root), song: song.name, audio, stems: chosen})});
+        body: JSON.stringify({root: libRoot(), song: song.name, audio, stems: chosen})});
       if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.detail || e.error || r.status); }
       const url = URL.createObjectURL(await r.blob()), a = document.createElement('a');
       a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
@@ -1487,28 +1541,143 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
       $('gp-status').textContent = fill(T.gp_err, {msg: e.message || String(e)});
     } finally { $('gp-go').disabled = false; }
   };
+  // ---- notes fixed by hand ("允许编辑"), offered when the workbench serves the page, as it keeps them: POST
+  // /api/notes writes transcription/<stem>.edited.json (and its MIDI), which the downloads then use
+  const canEdit = !$('home').hidden;
+  const edited = new Set(song.edits || []);       // stems with notes fixed by hand
+  const undoStacks = {};                          // per stem: {undo, redo}, each a stack of whole note lists
+  const editView = {t0: null, range: null, refit: false, lastX: -1, acc: 0};   // the view holds still while editing
+  let editing = false, selNote = null, noteDrag = null, rollGeo = null;       // rollGeo: the roll as last drawn
+  let editPending = null, editTimer = null, saveChain = Promise.resolve(), inFlight = 0, saveMsg = '', saveErr = false;
+  const notesUrl = stem => song.base + (edited.has(stem) ? 'transcription/' + stem + '.edited.json' : song.notes[stem]);
   async function loadNotes() {
+    await flushEdits();                           // a change still waiting is saved to the stem it was made on
     rollStem = rollSel.value; save();
-    $('roll-midi').replaceChildren();
-    if (!rollStem) { notes = null; layoutDetail(); return; }
-    noteCache[rollStem] ??= fetch(song.base + song.notes[rollStem]).then(r => r.json()).catch(() => null);
+    selNote = noteDrag = null; editView.range = null; saveMsg = ''; saveErr = false;
+    if (!rollStem) { notes = null; cv.dataset.lane = ''; showMidi(); showEditTools(); layoutDetail(); return; }
+    noteCache[rollStem] ??= fetch(notesUrl(rollStem)).then(r => r.json()).catch(() => null);
     notes = await noteCache[rollStem];
     rollRange = null;
-    if (notes) {
-      notes.notes.sort((p, q) => p[0] - q[0]);
-      notes.starts = notes.notes.map(n => n[0]);
-      notes.maxLen = notes.notes.reduce((m, n) => Math.max(m, n[1] - n[0]), 0);
-      if (notes.kit) {
-        const played = new Set(notes.notes.map(n => n[2]));
-        notes.rows = [...DRUM_ROWS.filter(p => played.has(p)), ...[...played].filter(p => !DRUM_ROWS.includes(p)).sort((p, q) => q - p)];
-      }
+    if (notes) indexNotes(); else cv.dataset.lane = '';
+    showMidi(); showEditTools();
+    layoutDetail();
+  }
+  function indexNotes() {                         // after loading and after every edit
+    notes.notes.sort((p, q) => p[0] - q[0] || p[2] - q[2]);
+    notes.starts = notes.notes.map(n => n[0]);
+    notes.maxLen = notes.notes.reduce((m, n) => Math.max(m, n[1] - n[0]), 0);
+    if (notes.kit) {                              // the pieces played (every piece while editing)
+      const played = new Set(notes.notes.map(n => n[2]));
+      notes.rows = [...DRUM_ROWS.filter(p => editing || played.has(p)), ...[...played].filter(p => !DRUM_ROWS.includes(p)).sort((p, q) => q - p)];
     }
-    cv.dataset.lane = notes?.kit ? notes.rows.join(' ') : notes ? 'pitch' : '';   // which view is drawn (for tests)
-    if (song.midi[rollStem]) {
+    cv.dataset.lane = notes.kit ? notes.rows.join(' ') : 'pitch';   // which view is drawn (for tests)
+    dirty = true;
+  }
+  function showMidi() {                           // the MIDI links, at the edited file once there is one
+    for (const [stem, a] of Object.entries(midiLinks)) if (song.midi[stem]) a.href = song.base + song.midi[stem];
+    $('roll-midi').replaceChildren();
+    if (rollStem && song.midi[rollStem]) {
       const a = document.createElement('a'); a.href = song.base + song.midi[rollStem]; a.download = song.name + ' - ' + rollStem + '.mid';
       a.textContent = '⬇ ' + (T.stems[rollStem] || rollStem) + ' ' + T.midi; a.title = T.midi_title; $('roll-midi').append(a);
     }
-    layoutDetail();
+  }
+  function showEditTools() {
+    const can = canEdit && !!notes;
+    if (editing && !can) setEditing(false);
+    $('edit-box').hidden = !can;
+    const st = $('edit-state');
+    st.textContent = [rollStem && edited.has(rollStem) ? T.edited : '', saveMsg].filter(Boolean).join(' · ');
+    st.classList.toggle('err', saveErr);
+    $('edit-reset').hidden = !(editing && edited.has(rollStem));
+    $('edit-hint').hidden = !editing;
+    $('edit-hint').textContent = notes?.kit ? T.edit_hint_drums : T.edit_hint;
+  }
+  function setEditing(on) {
+    editing = on; $('edit').checked = on;
+    selNote = noteDrag = null; editView.t0 = null; editView.range = null;
+    cv.classList.toggle('editing', on); cv.style.cursor = '';
+    if (notes) indexNotes();
+    showEditTools(); layoutDetail();
+  }
+  $('edit').onchange = () => setEditing($('edit').checked);
+  const copyNotes = () => notes.notes.map(n => n.slice());
+  function commit(before) {                       // one finished edit: undoable, drawn, saved shortly after
+    const h = undoStacks[rollStem] ??= {undo: [], redo: []};
+    h.undo.push(before); h.redo = [];
+    if (h.undo.length > 200) h.undo.shift();
+    indexNotes(); scheduleSave();
+  }
+  function changeNotes(fn) { const before = copyNotes(); fn(); commit(before); }
+  function undo(back) {                           // ⌘Z (back) or ⌘⇧Z
+    const h = undoStacks[rollStem], from = back ? h?.undo : h?.redo;
+    if (!notes || noteDrag || !from?.length) return;
+    (back ? h.redo : h.undo).push(copyNotes());
+    notes.notes = from.pop(); selNote = null;
+    indexNotes(); scheduleSave();
+  }
+  function scheduleSave() {
+    editPending = {stem: rollStem, data: notes};
+    saveMsg = T.edit_saving; saveErr = false; showEditTools();
+    clearTimeout(editTimer); editTimer = setTimeout(flushEdits, 600);
+  }
+  function flushEdits() {                         // save what is waiting now; resolves once every save so far is done
+    clearTimeout(editTimer); editTimer = null;
+    if (editPending) {
+      const {stem, data} = editPending; editPending = null; inFlight++;
+      saveChain = saveChain.then(async () => {
+        try {
+          const r = await postNotes({action: 'save', song: song.name, stem, notes: data.notes});
+          edited.add(stem); if (r.midi) song.midi[stem] = r.midi;
+          [saveMsg, saveErr] = r.warning ? [fill(T.edit_warn, {msg: r.warning}), true] : [editPending ? T.edit_saving : T.edit_saved, false];
+        } catch (e) {
+          [saveMsg, saveErr] = [fill(T.edit_err, {msg: e.message || String(e)}), true];
+        } finally { inFlight--; }
+        showMidi(); showEditTools();
+      });
+    }
+    return saveChain;
+  }
+  addEventListener('beforeunload', e => { if (editPending || inFlight) { flushEdits(); e.preventDefault(); e.returnValue = ''; } });
+  $('edit-reset').onclick = async () => {
+    const stem = rollStem, mine = notes;
+    if (!stem || !mine || !confirm(fill(T.edit_reset_confirm, {stem: T.stems[stem] || stem}))) return;
+    await flushEdits();
+    try {
+      const r = await postNotes({action: 'reset', song: song.name, stem});
+      const auto = await fetch(song.base + song.notes[stem]).then(q => q.json());
+      edited.delete(stem); if (r.midi) song.midi[stem] = r.midi;
+      const h = undoStacks[stem] ??= {undo: [], redo: []};
+      h.undo.push(mine.notes.map(n => n.slice())); h.redo = [];   // ⌘Z brings the edits back (and saves them again)
+      mine.notes = auto.notes; [saveMsg, saveErr] = ['', false];
+      if (notes === mine) { selNote = null; indexNotes(); }
+    } catch (e) {
+      [saveMsg, saveErr] = [fill(T.edit_err, {msg: e.message || String(e)}), true];
+    }
+    showMidi(); showEditTools();
+  };
+  // snapping: 16ths of the detected beats (past the first and the last beat, the nearest beat's length goes on)
+  const beatAround = t => {
+    const n = beats.length, k = lowerBound(beats, t + 1e-9) - 1;
+    if (k >= 0 && k < n - 1) return [beats[k], beats[k + 1]];
+    const d = k < 0 ? beats[1] - beats[0] : beats[n - 1] - beats[n - 2], b0 = k < 0 ? beats[0] : beats[n - 1];
+    const m = Math.floor((t - b0) / d);
+    return [b0 + m * d, b0 + (m + 1) * d];
+  };
+  const step16 = t => { if (!hasGrid) return 0.1; const [a, b] = beatAround(t); return (b - a) / 4; };
+  const grid16 = (t, free, floor) => {            // the 16th before t (floor) or nearest it; free: t itself
+    if (free || !hasGrid) return Math.max(0, t);
+    const [a, b] = beatAround(t), q = (b - a) / 4, k = (t - a) / q;
+    return Math.max(0, a + (floor ? Math.floor(k + 1e-6) : Math.round(k)) * q);
+  };
+  const newVelocity = () => {                     // a new note is as loud as the track's middle note
+    const v = notes.notes.map(n => n[3]).sort((a, b) => a - b);
+    return v.length ? v[v.length >> 1] : 96;
+  };
+  function moveKey(n, d) {                        // a semitone up or down, or the drum piece above or below
+    if (notes.kit) { const i = notes.rows.indexOf(n[2]); n[2] = notes.rows[clamp(i - d, 0, notes.rows.length - 1)]; return; }
+    n[2] = clamp(n[2] + d, 0, 127);
+    const r = editView.range;
+    if (r && (n[2] < r[0] || n[2] > r[1])) { const s = n[2] < r[0] ? n[2] - r[0] : n[2] - r[1]; editView.range = [r[0] + s, r[1] + s]; }
   }
   rollSel.onchange = loadNotes;
   $('span').value = saved.span ?? 10;
@@ -1530,13 +1699,35 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
     ws.setOptions({waveColor: css('--wave'), progressColor: css('--accent'), cursorColor: css('--accent')});
     setDragMode(dragMode); drawRegions(); renderRegionList();
   });
+  // the pitch axis fitted to the notes in view (at least 15 semitones), so rows are tall enough to label; it
+  // grows at once and shrinks only when much too wide, so it does not jump while playing; with no notes in view
+  // it stays as it is (padding it again on every frame made it grow without end in a silent passage)
+  function fitRange(t0, t1, prev) {
+    let lo = 127, hi = 0;
+    for (let i = lowerBound(notes.starts, t0 - notes.maxLen); i < notes.notes.length && notes.starts[i] < t1; i++)
+      if (notes.notes[i][1] > t0) { lo = Math.min(lo, notes.notes[i][2]); hi = Math.max(hi, notes.notes[i][2]); }
+    if (lo > hi && prev) return prev;
+    if (lo > hi) [lo, hi] = notes.pitch_range?.length === 2 ? notes.pitch_range : [48, 72];
+    const pad = Math.max(1, Math.ceil((15 - (hi - lo)) / 2));
+    lo = Math.max(0, lo - pad); hi = Math.min(127, hi + pad);
+    if (prev && lo >= prev[0] && hi <= prev[1] && (prev[1] - prev[0]) - (hi - lo) < 8) return prev;
+    return [lo, hi];
+  }
   function drawDetail(x) {
     if (cv.hidden) return;
     const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
     if (!W) return;
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-    const span = +$('span').value, t0 = x - span * 0.25, t1 = t0 + span, X = t => (t - t0) / span * W;
+    const span = +$('span').value, ev = editView;
+    // while editing the view holds still, so notes stay under the mouse; it turns a page when the playhead runs
+    // out of it while playing, and follows a jump (a click on the waveform, a key)
+    if (editing && !noteDrag && (ev.t0 == null || (x < ev.t0 || x > ev.t0 + span) && (tr.playing || x !== ev.lastX))) {
+      ev.t0 = x - span * 0.25; ev.refit = true;
+    }
+    ev.lastX = x;
+    const t0 = editing ? ev.t0 : x - span * 0.25, t1 = t0 + span, X = t => (t - t0) / span * W;
+    cv.dataset.t0 = editing ? t0.toFixed(4) : '';     // the held view's start (for tests)
     const RULER = 18, CH = chords.length ? 26 : 0, top = RULER + CH + 4, k = Math.round(tr.semis);
     g.font = '11px system-ui, sans-serif'; g.textBaseline = 'middle';
     if (tr.loop.b > tr.loop.a) { g.fillStyle = tr.loop.on ? colors.loop : 'transparent'; g.fillRect(X(tr.loop.a), 0, X(tr.loop.b) - X(tr.loop.a), H); }
@@ -1547,6 +1738,15 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
       g.beginPath(); g.moveTo(px, down ? 2 : RULER - 6); g.lineTo(px, H); g.stroke();
       if (down) { g.fillStyle = colors.muted; g.fillText(String(barAt(beats[i])), px + 3, 9); }
     }
+    if (editing && hasGrid) {                     // the 16ths that new and moved notes snap to
+      g.strokeStyle = colors.line; g.lineWidth = 1; g.setLineDash([2, 3]);
+      for (let i = Math.max(0, lowerBound(beats, t0) - 1); i < beats.length - 1 && beats[i] < t1; i++) {
+        const q = (beats[i + 1] - beats[i]) / 4;
+        if (q / span * W < 5) break;              // too close together to help
+        for (let j = 1; j < 4; j++) { const px = Math.round(X(beats[i] + j * q)) + 0.5; g.beginPath(); g.moveTo(px, top); g.lineTo(px, H); g.stroke(); }
+      }
+      g.setLineDash([]);
+    }
     let ci = Math.max(0, lowerBound(chordStarts, t0) - 1);
     for (; ci < chords.length && chords[ci].start < t1; ci++) {
       const c = chords[ci]; if (c.end < t0 || c.label === 'N') continue;
@@ -1555,18 +1755,20 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
       g.fillStyle = cur ? colors['on-accent'] : colors.text; g.save(); g.beginPath(); g.rect(a + 1, RULER, Math.max(0, b - a - 2), CH); g.clip();
       g.font = '600 13px system-ui, sans-serif'; g.fillText(transposeChord(c.label, k, heardKey()), Math.max(a, 0) + 5, RULER + CH / 2 - 1); g.restore();
     }
-    if (notes?.notes?.length && notes.kit) {
-      // drum lane: one row per kit piece that is played, cymbals on top and kick at the bottom as in drum
-      // notation; darker = louder
+    if (notes && notes.kit && (notes.notes.length || editing)) {
+      // drum lane: one row per kit piece that is played (every piece while editing), cymbals on top and kick at
+      // the bottom as in drum notation; darker = louder
       const rows = notes.rows, rowH = (H - top) / rows.length, KEYS = 64, Y = i => top + i * rowH;
+      rollGeo = {t0, span, W, top, rowH, KEYS, rows};
       rows.forEach((p, i) => { if (i % 2) { g.fillStyle = colors['accent-soft']; g.globalAlpha = 0.35; g.fillRect(KEYS, Y(i), W - KEYS, rowH); g.globalAlpha = 1; } });
       const sounding = [];
       for (let i = lowerBound(notes.starts, t0 - notes.maxLen); i < notes.notes.length && notes.notes[i][0] < t1; i++) {
-        const [s, e, p, v] = notes.notes[i], row = rows.indexOf(p); if (e < t0 || row < 0) continue;
+        const n = notes.notes[i], [s, e, p, v] = n, row = rows.indexOf(p); if (e < t0 || row < 0) continue;
         const a = Math.max(KEYS, X(s)), on = s <= x && x < e;
         if (on) sounding.push(p);
         g.fillStyle = on ? colors.accent : STEM_COLORS.drums; g.globalAlpha = on ? 1 : 0.3 + 0.7 * v / 127;
         g.fillRect(a, Y(row) + 1, Math.max(3, X(e) - a), Math.max(2, rowH - 2)); g.globalAlpha = 1;
+        if (n === selNote) { g.strokeStyle = colors.text; g.lineWidth = 2; g.strokeRect(a, Y(row) + 1, Math.max(3, X(e) - a), Math.max(2, rowH - 2)); }
       }
       g.fillStyle = colors.panel2; g.fillRect(0, top, KEYS, H - top);
       g.fillStyle = colors.muted; g.font = `${clamp(rowH - 1, 8, 11)}px system-ui, sans-serif`;
@@ -1576,32 +1778,26 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
         g.font = '600 12px system-ui, sans-serif'; const w = g.measureText(txt).width;
         g.fillStyle = colors.panel; g.fillRect(W - w - 14, top + 2, w + 10, 18); g.fillStyle = colors.text; g.fillText(txt, W - w - 9, top + 11);
       }
-    } else if (notes?.notes?.length) {
-      // fit the pitch axis to the notes in view (at least 15 semitones), so rows are tall enough to label;
-      // grow at once, shrink only when much too wide, so the axis does not jump while playing; with no notes in
-      // view keep it as it is (padding it again on every frame made it grow without end in a silent passage)
-      let lo = 127, hi = 0;
-      for (let i = lowerBound(notes.starts, t0 - notes.maxLen); i < notes.notes.length && notes.starts[i] < t1; i++)
-        if (notes.notes[i][1] > t0) { lo = Math.min(lo, notes.notes[i][2]); hi = Math.max(hi, notes.notes[i][2]); }
-      if (lo > hi && rollRange) [lo, hi] = rollRange;
+    } else if (notes && (notes.notes.length || editing)) {
+      let lo, hi;
+      if (!editing) [lo, hi] = rollRange = fitRange(t0, t1, rollRange);
       else {
-        if (lo > hi) [lo, hi] = notes.pitch_range || [48, 72];
-        const pad = Math.max(1, Math.ceil((15 - (hi - lo)) / 2));
-        lo = Math.max(0, lo - pad); hi = Math.min(127, hi + pad);
-        if (rollRange && lo >= rollRange[0] && hi <= rollRange[1] && (rollRange[1] - rollRange[0]) - (hi - lo) < 8) [lo, hi] = rollRange;
+        if (!ev.range || ev.refit) ev.range = fitRange(t0, t1, ev.range || rollRange);
+        ev.refit = false; [lo, hi] = ev.range;
       }
-      rollRange = [lo, hi];
       cv.dataset.range = lo + '-' + hi;                // for tests
       const rowH = (H - top) / (hi - lo + 1), KEYS = 34, Y = p => top + (hi - p) * rowH;
+      rollGeo = {t0, span, W, top, rowH, KEYS, rows: null, lo, hi};
       for (let p = lo; p <= hi; p++) if ([1, 3, 6, 8, 10].includes(((p + k) % 12 + 12) % 12)) { g.fillStyle = colors['accent-soft']; g.globalAlpha = 0.35; g.fillRect(KEYS, Y(p), W - KEYS, rowH); g.globalAlpha = 1; }
       const sounding = [];
       const first = lowerBound(notes.starts, t0 - notes.maxLen);
       for (let i = first; i < notes.notes.length && notes.notes[i][0] < t1; i++) {
-        const [s, e, p] = notes.notes[i]; if (e < t0) continue;
+        const n = notes.notes[i], [s, e, p] = n; if (e < t0 || p < lo || p > hi) continue;
         const a = Math.max(KEYS, X(s)), b = X(e), on = s <= x && x < e;
         if (on) sounding.push(p + k);
         g.fillStyle = on ? colors.accent : STEM_COLORS[rollStem] || colors.accent; g.globalAlpha = on ? 1 : 0.75;
         g.fillRect(a, Y(p) + 1, Math.max(2, b - a), Math.max(2, rowH - 2)); g.globalAlpha = 1;
+        if (n === selNote) { g.strokeStyle = colors.text; g.lineWidth = 2; g.strokeRect(a, Y(p) + 1, Math.max(2, b - a), Math.max(2, rowH - 2)); }
         if (rowH >= 6.5 && b - a > 20) {
           g.fillStyle = on ? colors['on-accent'] : '#111'; g.font = `${clamp(rowH + 1, 8, 11)}px system-ui, sans-serif`;
           g.fillText(noteName(p + k), a + 3, Y(p) + rowH / 2);
@@ -1619,7 +1815,86 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
     const px = Math.round(X(x)) + 0.5;
     g.strokeStyle = colors.accent; g.lineWidth = 2; g.beginPath(); g.moveTo(px, 0); g.lineTo(px, H); g.stroke();
   }
-  cv.onclick = e => { const r = cv.getBoundingClientRect(), span = +$('span').value, x = tr.position(heard()); tr.seek(x - span * 0.25 + (e.clientX - r.left) / r.width * span); };
+  cv.onclick = e => {
+    const r = cv.getBoundingClientRect(), span = +$('span').value;
+    if (editing && rollGeo && e.clientY - r.top >= rollGeo.top) return;   // below the ruler the mouse edits notes
+    const t0 = editing && editView.t0 != null ? editView.t0 : tr.position(heard()) - span * 0.25;
+    tr.seek(t0 + (e.clientX - r.left) / r.width * span);
+  };
+  // editing with the mouse: press on empty space adds a note (drag for its length; a drum hit is moved),
+  // press on a note selects it, drag moves it (time and pitch or drum piece), drag its right end resizes it
+  const at = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const rollTime = px => rollGeo.t0 + px / rollGeo.W * rollGeo.span;
+  const rowAt = py => clamp(Math.floor((py - rollGeo.top) / rollGeo.rowH), 0, rollGeo.rows ? rollGeo.rows.length - 1 : rollGeo.hi - rollGeo.lo);
+  const keyAt = py => rollGeo.rows ? rollGeo.rows[rowAt(py)] : rollGeo.hi - rowAt(py);
+  const inRoll = (px, py) => editing && notes && rollGeo && py >= rollGeo.top && px >= rollGeo.KEYS;
+  function noteAt(px, py) {                       // the note under the mouse (the last drawn wins), at its right end?
+    const g = rollGeo, X = t => (t - g.t0) / g.span * g.W, t = rollTime(px), slop = 3 / g.W * g.span, key = keyAt(py);
+    let found = null;
+    for (let i = lowerBound(notes.starts, t - notes.maxLen - slop); i < notes.notes.length && notes.notes[i][0] <= t + slop; i++) {
+      const n = notes.notes[i], a = X(n[0]), b = Math.max(X(n[1]), a + 3);
+      if (n[2] === key && px >= a - 2 && px <= b + 2) found = n;
+    }
+    if (!found) return null;
+    const a = X(found[0]), b = X(found[1]);
+    return {n: found, end: !g.rows && b - a >= 6 && px >= b - Math.min(5, (b - a) / 3)};   // a 16th is ~9 px wide
+  }
+  cv.addEventListener('pointerdown', e => {
+    const [px, py] = at(e);
+    if (e.button !== 0 || !inRoll(px, py)) return;    // the ruler and the chord lane still move the playhead
+    e.preventDefault(); cv.setPointerCapture?.(e.pointerId);
+    const hit = noteAt(px, py), before = copyNotes(), t = rollTime(px);
+    if (hit) {
+      selNote = hit.n;
+      noteDrag = {n: hit.n, mode: hit.end ? 'end' : 'move', t, px, py, orig: hit.n.slice(), before, live: false};
+    } else {
+      const s = grid16(t, e.altKey, true), n = [s, s + (notes.kit ? 0.1 : e.altKey ? 0.1 : step16(s)), keyAt(py), newVelocity()];
+      notes.notes.push(n); selNote = n; indexNotes();
+      noteDrag = {n, mode: notes.kit ? 'move' : 'end', t, px, py, orig: n.slice(), before, live: true, added: true};
+    }
+    dirty = true;
+  });
+  cv.addEventListener('pointermove', e => {
+    const [px, py] = at(e);
+    if (!noteDrag) {
+      if (!editing || !rollGeo || !notes) return;
+      const hit = inRoll(px, py) ? noteAt(px, py) : null;
+      cv.style.cursor = hit ? (hit.end ? 'ew-resize' : 'grab') : inRoll(px, py) ? 'crosshair' : '';
+      return;
+    }
+    const d = noteDrag, n = d.n, o = d.orig;
+    if (!d.live && Math.hypot(px - d.px, py - d.py) < 4) return;   // a click on a note only selects it
+    d.live = true;
+    const t = rollTime(px);
+    if (d.mode === 'end') n[1] = Math.max(o[0] + (e.altKey || !hasGrid ? 0.03 : 0.999 * step16(o[0])), grid16(t, e.altKey, false));
+    else {
+      const s = clamp(grid16(o[0] + t - d.t, e.altKey, false), 0, loaded.duration);
+      [n[0], n[1], n[2]] = [s, s + o[1] - o[0], keyAt(py)];
+    }
+    cv.style.cursor = d.mode === 'end' ? 'ew-resize' : 'grabbing';
+    indexNotes();
+  });
+  const endDrag = () => {
+    const d = noteDrag; if (!d) return;
+    noteDrag = null; cv.style.cursor = '';
+    if (d.added || d.n.some((v, i) => v !== d.orig[i])) commit(d.before); else dirty = true;
+  };
+  cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
+  cv.addEventListener('wheel', e => {             // while editing: up / down scrolls the pitches, sideways the time
+    if (!editing || !rollGeo || !notes || noteDrag) return;
+    const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey;
+    if (!sideways && notes.kit) return;           // every drum piece is in view already: the page scrolls
+    e.preventDefault();
+    const ev = editView;
+    if (sideways) ev.t0 = Math.max(-rollGeo.span * 0.25, ev.t0 + (e.deltaX || e.deltaY) / rollGeo.W * rollGeo.span);
+    else if (ev.range) {
+      ev.acc += e.deltaY;
+      const steps = Math.trunc(ev.acc / 40); ev.acc -= steps * 40;   // about a semitone per wheel notch
+      const d = clamp(-steps, -ev.range[0], 127 - ev.range[1]);
+      ev.range = [ev.range[0] + d, ev.range[1] + d];
+    }
+    dirty = true;
+  }, {passive: false});
 
   // ---- what is not at its default: the chips in the transport bar and the "settings are back" notice
   const fmtSemis = v => { v = Math.round(v * 100) / 100; return (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v); };
@@ -1732,6 +2007,10 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
   });
   document.addEventListener('focusin', e => { if (e.target.matches?.('input[type=number]')) e.target.dataset.was = e.target.value; });
   document.addEventListener('keydown', e => {
+    if (editing && (e.metaKey || e.ctrlKey) && !e.altKey && /^[zy]$/i.test(e.key) && !document.querySelector('dialog[open]')
+        && !(e.composedPath?.()[0] || e.target).matches?.('textarea, input:not([type=range]):not([type=checkbox]):not([type=radio])')) {
+      e.preventDefault(); undo(!(e.shiftKey || e.key.toLowerCase() === 'y')); return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (document.querySelector('dialog[open]')) return;          // the Guitar Pro dialog has the keys
     if (pressed && $('wave').contains(pressed)) return;          // the mouse is still down on the waveform
@@ -1747,6 +2026,15 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
     if (el.matches?.('input[type=radio]') && (e.key === ' ' || e.key.startsWith('Arrow'))) return;
     if (el.matches?.('input[type=checkbox]') && e.key === ' ') return;
     if (el.matches?.('button') && (e.key === ' ' || e.key === 'Enter') || el.matches?.('a') && e.key === 'Enter') return;
+    if (editing && selNote && !noteDrag) {          // the selected note: delete, deselect, a semitone (drum piece) up or down
+      const n = selNote, keys = {
+        Delete: () => { selNote = null; changeNotes(() => notes.notes.splice(notes.notes.indexOf(n), 1)); },
+        Escape: () => { selNote = null; dirty = true; },
+        ArrowUp: () => changeNotes(() => moveKey(n, 1)), ArrowDown: () => changeNotes(() => moveKey(n, -1)),
+      };
+      keys.Backspace = keys.Delete;
+      if (keys[e.key]) { e.preventDefault(); keys[e.key](); return; }
+    }
     const x = tr.position(heard());
     const prevBar = () => { const k = lowerBound(downbeats, x - 0.3) - 1; return k >= 0 ? downbeats[k] : 0; };
     const nextBar = () => { const k = lowerBound(downbeats, x + 0.05); return k < downbeats.length ? downbeats[k] : x + 2; };
@@ -1771,7 +2059,7 @@ function buildUI(song, analysis, rhythm, loaded, engine, tr) {
   loadNotes();
   requestAnimationFrame(frame);
   return {ws, regs, stems, applyGains, setSpeed, setLoop, clearLoop, setLoopEdge, setPitch, setSpeedRegion, afterRegionEdit,
-    drawRegions, resetSong};
+    drawRegions, resetSong, rollNotes: () => notes};
 }
 
 main().catch(err => { setStatus(fill(T.load_error, {msg: err?.message || String(err)}), true); console.warn(err); });

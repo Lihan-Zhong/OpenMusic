@@ -39,6 +39,16 @@ and keep changes small and focused.
   limiter, speed regions, A-B loop and speed trainer, pitch shift, a metronome on the detected beats, chord lane,
   piano roll and drum lane. "⬇ Guitar Pro…" (player and workbench) POSTs to /api/gp, which runs
   `export_gp.py --out` to a temporary file and streams it; nothing is stored.
+- Notes fixed by hand ("允许编辑", only in a player opened from the workbench): add / move / resize / delete on the
+  roll, snapped to 16ths of the detected beats, undo, the view held still (a page turn while playing), every drum
+  piece shown. POST /api/notes (body up to 8 MB; action list / save / reset) writes
+  `transcription/<stem>.edited.json` atomically and `<stem>.edited.mid` through `transcribe.py --edited` (same tempo
+  map; every transcribe run rewrites it too); `<stem>.notes.json` and `<stem>.mid` are never changed, and a
+  re-transcription leaves the edits alone. Reset moves the file to `<stem>.edited-<date-time>.json` and touches it,
+  so the stored .gp (whose inputs include `*.edited*.json`) is redone. `export_gp.read_notes` prefers the edited
+  file (drums too, over drums.mid); the user's own notes (those not in notes.json) are never dropped as ghosts, and
+  an edited piano/other track is written however short. The MIDI links (player, workbench) point at the
+  `.edited.mid`; the workbench's step status ignores edits.
 - Each split song folder has `stems.json` (model, format, ...), written after the last stem, so it marks a
   finished split; `export_mp3.py` carries it along. Libraries: `outputs/demucs6_full`, `outputs/roformer_sw_full`,
   `outputs/mp3`.
@@ -94,7 +104,8 @@ and keep changes small and focused.
 ## Testing
 - `experiments/tests/test_analyze.py` (~20 s), `test_transcribe.py` (~6 s), `test_drums.py` (~5 s),
   `test_export_gp.py` (~5 s; `--songs outputs/<library>` also checks every stored `.gp`; it includes random drum
-  parts), `player_test.py` (~1 min, headless Chromium via Playwright; dev requirements in requirements-dev.txt,
+  parts), `test_edit_notes.py` (~1 s; /api/notes in-process on a test library, and `transcribe.py --edited`),
+  `player_test.py` (~1 min, headless Chromium via Playwright; dev requirements in requirements-dev.txt,
   browsers in `.cache/ms-playwright`; `--browser msedge` uses the installed Edge on Windows). `--memory` and
   `--cpu` decode a 6:45 song (~1.5 GB) from `outputs/mp3`: run them alone.
 - `experiments/vendor/signalsmith-stretch/SignalsmithStretch.mjs` carries a documented two-line patch; re-apply it

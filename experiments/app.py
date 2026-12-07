@@ -12,6 +12,8 @@ keeps a 16 GB laptop responsive):
   4. practice player      build_player.py <library>
 A Guitar Pro or MIDI file dropped on the "Minecraft note blocks" card becomes a .nbs song for Minecraft note
 blocks (minecraft/export_nbs.py), built on the spot and downloaded like the on-demand Guitar Pro file.
+Notes fixed by hand in the practice player are saved here (POST /api/notes) as transcription/<stem>.edited.json,
+with their MIDI <stem>.edited.mid (transcribe.py --edited); the automatic notes and MIDI are never changed.
 It also serves the project folder like `python -m http.server`, so the player opens from the same address.
 Only standard-library Python; listens on 127.0.0.1 only and accepts actions only from its own page.
 """
@@ -143,6 +145,7 @@ def song_status(key, name, sources):
     analysis = analysis_summary(path) if path.exists() else None
     tdir = folder / "transcription"
     mids = sorted(p for p in tdir.glob("*.mid") if p.stem in STEM_NAMES) if tdir.is_dir() else []
+    midi_files = midi_paths(tdir)   # a stem's MIDI fixed by hand in the player is the one to download
     # A step is done only if its output is newer than the stems (a re-split makes analysis and MIDI stale).
     an_ok = bool(analysis and "error" not in analysis) and path.stat().st_mtime >= stems_t
     tr_ok = tdir.is_dir() and mtime([tdir]) >= stems_t and (not mids or min(p.stat().st_mtime for p in mids) >= stems_t)
@@ -164,13 +167,40 @@ def song_status(key, name, sources):
     rel = lib["root"].relative_to(ROOT).as_posix()
     return {"name": name, "source": sources.get(name), "stems": stems, "model": model if stems else None,
             "analysis": analysis, "midi": [p.stem for p in mids],
-            "midi_urls": {p.stem: f"/{rel}/{quote(name)}/transcription/{quote(p.name)}" for p in mids},
+            "midi_urls": {p.stem: f"/{rel}/{quote(name)}/{quote(midi_files[p.stem])}" for p in mids},
             "gp_url": f"/{rel}/{quote(name)}/transcription/{quote(gp_file.name)}" if gp_file.exists() else None,
             "player": player_state,
             "player_url": f"/{rel}/player.html?song={quote(name)}&from=workbench" if stems and player.exists() else None,
             "split_stale": bool(stems) and not split_ok,
             "done": {"split": split_ok, "analyze": an_ok, "transcribe": tr_ok, "gp": gp_ok,
                      "player": bool(stems) and player_state == "ok"}}
+
+
+def midi_paths(tdir):
+    """{stem: its MIDI file relative to the song folder}: <stem>.edited.mid (the notes fixed by hand in the
+    practice player) where there is one, else <stem>.mid."""
+    found = {}
+    for stem in STEM_NAMES:
+        name = next((n for n in (f"{stem}.edited.mid", f"{stem}.mid") if (tdir / n).is_file()), None)
+        if name:
+            found[stem] = f"transcription/{name}"
+    return found
+
+
+def clean_notes(notes):
+    """The player's [[start_s, end_s, pitch, velocity], ...], checked and sorted; None if anything is off."""
+    if not isinstance(notes, list) or len(notes) > MAX_NOTES:
+        return None
+    out = []
+    for n in notes:
+        if not (isinstance(n, list) and len(n) == 4
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in n)):
+            return None
+        s, e, p, v = n   # NaN and infinities fail these comparisons too
+        if not (0 <= s <= e <= MAX_SECONDS and 0 <= p <= 127 and 1 <= v <= 127 and p == int(p) and v == int(v)):
+            return None
+        out.append([s, e, int(p), int(v)])
+    return sorted(out)
 
 
 def library_songs(key, sources):
@@ -294,6 +324,10 @@ def command(job):
 
 GP_AUDIO = ("stems", "original", "none")
 GP_LOCK = threading.Lock()   # one on-demand Guitar Pro file at a time: each one decodes and mixes several stems
+NOTES_BODY = 8 * 1024 * 1024   # one stem's notes edited in the player (a busy guitar part is a few hundred kB)
+MAX_NOTES = 200_000
+MAX_SECONDS = 24 * 3600
+NOTES_LOCK = threading.Lock()  # one save or reset of edited notes at a time
 NBS_LOCK = threading.Lock()  # one note block conversion at a time (each runs alphaTab in its own V8)
 # the files minecraft/export_nbs.py reads: Guitar Pro 7/8 (a zip), 6 (BCFZ/BCFS), 3-5, and MIDI
 SCORE_MAGIC = ((0, b"PK\x03\x04"), (0, b"BCF"), (1, b"FICHIER GUITAR PRO"), (0, b"MThd"))
@@ -378,7 +412,7 @@ class Handler(SimpleHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return self._json({"error": "bad length"}, 400)
-        if not 0 <= n <= 1 << 16:
+        if not 0 <= n <= (NOTES_BODY if url.path == "/api/notes" else 1 << 16):
             return self._json({"error": "too large"}, 413)
         try:
             body = json.loads(self.rfile.read(n) or b"{}")
@@ -390,6 +424,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.run(body)
         if url.path == "/api/gp":
             return self.gp(body)
+        if url.path == "/api/notes":
+            return self.notes(body)
         if url.path == "/api/cancel":
             job_id = body.get("id")
             self.jobs.cancel(job_id if isinstance(job_id, int) else -1)
@@ -429,20 +465,28 @@ class Handler(SimpleHTTPRequestHandler):
         ids = [self.jobs.add(key, song, s, force=bool(body.get("force"))) for s in STEPS if s in steps]
         return self._json({"ok": True, "jobs": ids})
 
+    def song_folder(self, body):
+        """(library root, song) named by a request, by library key or as the player does by its folder (e.g.
+        "outputs/mp3"); None unless it is a song of that library."""
+        key, song = body.get("library"), body.get("song")
+        if key is None and isinstance(body.get("root"), str):
+            key = next((k for k, lib in LIBRARIES.items() if lib["root"].relative_to(ROOT).as_posix() == body["root"]), None)
+        if (not isinstance(key, str) or key not in LIBRARIES or not isinstance(song, str)
+                or song not in library_songs(key, source_files()) or not inside(LIBRARIES[key]["root"], song)):
+            return None
+        return LIBRARIES[key]["root"], song
+
     def gp(self, body):
         """A Guitar Pro file of one song with the audio track the user chose, built now and sent as a download;
         nothing is written into the song folder (export_gp.py --out goes to a temp file)."""
-        key, song, audio, stems = body.get("library"), body.get("song"), body.get("audio"), body.get("stems")
-        if key is None and isinstance(body.get("root"), str):   # the player names its folder, e.g. "outputs/mp3"
-            key = next((k for k, lib in LIBRARIES.items() if lib["root"].relative_to(ROOT).as_posix() == body["root"]), None)
-        if (key not in LIBRARIES or not isinstance(song, str) or song not in library_songs(key, source_files())
-                or not inside(LIBRARIES[key]["root"], song)):
+        audio, stems, found = body.get("audio"), body.get("stems"), self.song_folder(body)
+        if found is None:
             return self._json({"error": "unknown song"}, 400)
         if audio not in GP_AUDIO:
             return self._json({"error": "bad audio"}, 400)
         if audio == "stems" and not (isinstance(stems, list) and stems and all(s in STEM_NAMES for s in stems)):
             return self._json({"error": "bad stems"}, 400)
-        root = LIBRARIES[key]["root"]
+        root, song = found
         if not any((root / song / "transcription").glob("*.mid")):
             return self._json({"error": "no transcription yet"}, 409)
         if not GP_LOCK.acquire(timeout=60):
@@ -471,6 +515,66 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+    def notes(self, body):
+        """Notes fixed by hand in the practice player. action "list": which stems have them, and every stem's
+        MIDI file to download; "save": one stem's notes become transcription/<stem>.edited.json and its MIDI
+        <stem>.edited.mid; "reset": back to the automatic notes, the edited file kept as
+        <stem>.edited-<date-time>.json. <stem>.notes.json and <stem>.mid are never changed."""
+        found, action = self.song_folder(body), body.get("action")
+        if found is None:
+            return self._json({"error": "unknown song"}, 400)
+        root, song = found
+        tdir = root / song / "transcription"
+        if action == "list":
+            edited = [s for s in STEM_NAMES if (tdir / f"{s}.edited.json").is_file()]
+            return self._json({"edited": edited, "midi": midi_paths(tdir)})
+        stem = body.get("stem")
+        if not isinstance(stem, str) or stem not in STEM_NAMES or not (tdir / f"{stem}.notes.json").is_file():
+            return self._json({"error": "unknown stem"}, 400)
+        notes = clean_notes(body.get("notes")) if action == "save" else None
+        if action == "save" and notes is None:
+            return self._json({"error": "bad notes"}, 400)
+        if action not in ("save", "reset"):
+            return self._json({"error": "unknown action"}, 400)
+        path = tdir / f"{stem}.edited.json"
+        with NOTES_LOCK:
+            if action == "save":
+                try:
+                    auto = json.loads((tdir / f"{stem}.notes.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    auto = {}
+                pitches = [n[2] for n in notes]
+                data = {"version": 1, "stem": stem, "notes": notes,
+                        "pitch_range": [min(pitches), max(pitches)] if notes else [],
+                        "method": f"fixed by hand in the practice player, starting from: {auto.get('method', '?')}",
+                        **{k: auto[k] for k in ("kit", "backend") if k in auto}}
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(path)
+            elif path.is_file():
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                backup = next(p for p in (tdir / f"{stem}.edited-{stamp}{f'-{i}' if i else ''}.json" for i in range(1000))
+                              if not p.exists())
+                path.replace(backup)
+                os.utime(backup)   # now newer than the stored .gp, so export_gp.py redoes it without the edits
+            warning = self.edited_midi(root, song, stem)
+        return self._json({"ok": True, "midi": midi_paths(tdir).get(stem), **({"warning": warning} if warning else {})})
+
+    def edited_midi(self, root, song, stem):
+        """Write or remove transcription/<stem>.edited.mid to match <stem>.edited.json (transcribe.py --edited,
+        which has the song's tempo map); an error line, or None."""
+        cmd = [sys.executable, str(ROOT / "experiments" / "transcribe.py"), str(root), f"--song={song}",
+               f"--stems={stem}", "--edited"]
+        try:
+            done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f"MIDI not written: {e}"
+        if done.returncode:
+            last = [line for line in (done.stderr or done.stdout).splitlines() if line.strip()][-1:]
+            return "MIDI not written: " + (last[0] if last else f"exit code {done.returncode}")
+        return None
 
     def nbs(self, query):
         """A Guitar Pro or MIDI file (the request body) in, a Minecraft note block song out (minecraft/

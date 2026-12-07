@@ -176,6 +176,17 @@ Once a song is split into stems, practise with it in a local web page:
   ADTOF-pytorch plugin (see "[Optional plugin](#optional-plugin-adtof-pytorch-drum-transcription)" below) hi-hat
   and cymbals are much better. How it works, the options we looked at and the scores are in
   [docs/drums.en.md](docs/drums.en.md).
+- **Fixing wrong notes ("Edit notes")**: in a player opened from the workbench, tick "Edit notes" next to the note
+  view. The roll then holds still instead of scrolling with the playback (it turns a page when the playhead reaches
+  its edge), and you fix notes with the mouse: click empty space to add a note (drag right for its length), drag a
+  note to change its pitch or time, drag its right end to change its length; Delete removes, ↑ ↓ move a semitone,
+  ⌘Z / Ctrl+Z undo. Notes snap to 16ths of the detected beats (hold Option / Alt to place them freely); the wheel
+  scrolls pitch and time. The drum view then lists all 9 kit pieces, so a missed cymbal can be added. Changes are
+  saved as you go as `transcription/<stem>.edited.json`, and the automatic result stays as it is; from then on the
+  Guitar Pro download and that stem's MIDI use your version, and notes you added or changed are never dropped as
+  ghost notes in the Guitar Pro file. An edited stem is marked "edited by hand"; "Back to automatic" brings the
+  automatic notes back, keeping your edits as `<stem>.edited-<date-time>.json`, and ⌘Z right away undoes it.
+  Running the transcription again does not overwrite your edits.
 - **Shortcuts**: space play/pause, L loop on/off, A / B set loop start / end, Esc clear loop, `[` `]` speed
   −/+5%, ← → previous / next bar line (2 s without analysis), M metronome, Home back to start (to A while a loop
   is on).
@@ -216,7 +227,9 @@ a player opened through `http.server` it is a link that downloads the stored sco
 
 - **Tracks**: guitar (6 strings, standard tuning by default, tab + notation), bass (standard 4 strings by default,
   tab + notation), the vocal melody (notation only); piano and other only when they have enough notes; drums when
-  there is a drum transcription (`transcription/drums.mid`).
+  there is a drum transcription (`transcription/drums.mid`). A stem fixed by hand in the practice player (see
+  "Fixing wrong notes" under [Practice player](#practice-player-for-practising-and-transcribing)) uses your notes,
+  drums too, and an edited piano or other part goes in however few notes it has.
 - **Bars**: the same beats and bar lines as the MIDI and the player, with each bar's time signature from its
   detected number of beats. When the song starts with less than a full bar (a pickup), that bar is bar 1 in
   Guitar Pro and bar 0 in the player, so later bar numbers are one higher than in the player. If the first beat
@@ -336,7 +349,7 @@ experiments/
   export_gp.py        put the stems' transcriptions into one Guitar Pro file (transcription/<song>.gp)
   gp7.py              write the Guitar Pro 7/8 .gp with alphaTab, and read it back
   build_player.py     build the practice player player.html (Chinese) and player.en.html (English)
-  tests/              automated tests for analysis, transcription, drums, the Guitar Pro export and the player
+  tests/              automated tests for analysis, transcription, drums, the Guitar Pro export, note editing and the player
   vendor/             third-party code included as is, each with its LICENSE: Signalsmith Stretch, wavesurfer.js, S-KEY, alphaTab
   methods/            3-stem methods, one file per method with separate(mix, sr); *_fit.py fit parameters on training clips into *_stats.npz
   methods_multi/      multi-stem AI models: demucs4, demucs6, roformer_sw

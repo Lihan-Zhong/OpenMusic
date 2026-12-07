@@ -20,8 +20,12 @@ track, sync points in samples, muted tracks). The other audio choices are tried 
 lone stem is not boosted), with a stem the song lacks, and with only missing stems (no audio track); --audio
 original (the recording byte for byte, or all stems mixed without it) and none. The command line is run as the
 workbench runs it: --out writes the file elsewhere and leaves the song folder exactly as it was, and errors give
-a non-zero exit code and one line on stderr. A few small cases test the rhythm grid, the note values and the
-clean-up on their own. Exits with status 1 on any failure.
+a non-zero exit code and one line on stderr. Notes fixed by hand in the practice player (<stem>.edited.json, as
+the workbench saves them) are then used instead: a deleted bass note is gone, a moved one moved, an added soft one
+there, an added soft guitar note kept while the untouched ghosts still go, an edited piano track of five notes
+written, the edited drums used instead of drums.mid; the stored .gp is redone after an edit and after a reset (its
+dated backup). A few small cases test the rhythm grid, the note values and the clean-up on their own. Exits with
+status 1 on any failure.
 
 --songs checks every <song>/transcription/<song>.gp under a stems folder: it reads back with the song's real
 title, has the bars and time signatures of the song's tempo map (so bar N matches the MIDI and the player), bars
@@ -339,6 +343,9 @@ def check_units():
     kept, quiet, overtones = export_gp.drop_ghosts(notes, polyphonic=True)
     expect((quiet, overtones) == (1, 1) and [n[2] for n in kept] == [45, 64],
            f"ghosts: kept {[n[2] for n in kept]}, {quiet} soft, {overtones} overtone")
+    kept, quiet, overtones = export_gp.drop_ghosts(notes, polyphonic=True, keep={notes[1], notes[3]})
+    expect((quiet, overtones) == (0, 0) and [n[2] for n in kept] == [45, 57, 64, 50],
+           f"ghosts added by hand stay: kept {[n[2] for n in kept]}, {quiet} soft, {overtones} overtone")
     bass = [(i, i + 0.5, 26 if i % 3 == 0 else 33, 90) for i in range(30)]
     strings, drop_d = export_gp.tuning(bass, export_gp.TRACKS["bass"])
     expect(drop_d and strings == (43, 38, 33, 26), f"bass with low Ds: tuning {strings}")
@@ -433,6 +440,8 @@ def check_song():
     expect([t["name"] for t in song["tracks"] if t["mute"]] == ["Guitar"], "only the guitar should be muted")
     expect(not any(t["solo"] for t in song["tracks"]), "no track should be soloed")
     check_audio_modes(song_dir, path)
+    check_edited(song_dir, parts)
+    export_gp.export_song(song_dir, force=True)   # the default file again, without the edits
     return path
 
 
@@ -474,6 +483,64 @@ def check_audio_modes(song_dir, path):
                f"--audio none: no audio file and no meta.json: {z.namelist()}")
     export_gp.export_song(song_dir, force=True)   # leave the default file for opening by hand
     check_command_line(song_dir)
+
+
+def check_edited(song_dir, parts):
+    """Notes fixed by hand in the practice player, as the workbench saves them (transcription/<stem>.edited.json),
+    are used instead of the automatic ones, and the user's own notes are never dropped as ghosts."""
+    print("notes fixed by hand in the player:")
+    tdir = song_dir / "transcription"
+    store = lambda stem, notes: (tdir / f"{stem}.edited.json").write_text(  # noqa: E731
+        json.dumps({"version": 1, "stem": stem, "notes": notes, "method": "fixed by hand"}), encoding="utf-8")
+    auto = {s: json.loads((tdir / f"{s}.notes.json").read_text(encoding="utf-8"))["notes"] for s in ("bass", "guitar", "piano")}
+    bass = [list(n) for n in auto["bass"]]
+    bass.pop(0)                                       # beat 2, E1 (28): deleted
+    bass[0][2] += 2                                   # beat 3: A1 (33) up a whole tone
+    added = [PERIOD * 40, PERIOD * 41, 50, 20]        # beat 40: added, far softer than the rest
+    store("bass", bass + [added])
+    soft = [PERIOD * 20, PERIOD * 20.5, 60, 30]       # a soft guitar note: a ghost, had it not been added by hand
+    store("guitar", auto["guitar"] + [soft])
+    store("piano", auto["piano"][:5])                 # five notes: an automatic piano part this short is left out
+    store("drums", [[PERIOD * 41, PERIOD * 41 + 0.1, 36, 100], [PERIOD * 42, PERIOD * 42 + 0.1, 38, 90]])
+    stems = export_gp.read_notes(song_dir)
+    expect(len(stems["bass"]) == 3 and stems["bass"][2] == {tuple(bass[0]), tuple(added)},
+           f"read_notes: the bass notes changed by hand {stems['bass'][2] if len(stems['bass']) == 3 else None}")
+    expect(len(stems["vocals"]) == 2, "read_notes: a stem not edited reads as before")
+
+    stored = tdir / f"{SONG}.gp"
+    expect(export_gp.export_song(song_dir, force=True), "edited: export_song wrote nothing")
+    song = gp7.dump(stored.read_bytes())
+    tracks = {t["name"]: t for t in song["tracks"]}
+    expect(list(tracks) == ["Guitar", "Bass", "Vocals (melody)", "Piano", "Other", "Drums"],
+           f"edited: tracks {list(tracks)} (an edited piano part is written however short)")
+    _, bass_want, _ = parts["bass"]
+    want = (bass_want - {(2 * TICKS, 28), (3 * TICKS, 33)}) | {(3 * TICKS, 35), (40 * TICKS, 50)}
+    got = struck(tracks["Bass"])
+    expect(got == want, f"edited bass: missing {sorted(want - got)}, extra {sorted(got - want)}")
+    _, guitar_want, ghosts = parts["guitar"]
+    got = struck(tracks["Guitar"])
+    expect(got == guitar_want | {(20 * TICKS, 60)} and not got & ghosts,
+           f"edited guitar: missing {sorted(guitar_want - got)[:4]}, extra {sorted(got - guitar_want)[:4]}")
+    got = struck(tracks.get("Piano", {"beats": []}))
+    expect(got == {((41 + i) * TICKS, 60 + i) for i in range(5)}, f"edited piano: {sorted(got)}")
+    got = struck(tracks["Drums"])
+    expect(got == {(41 * TICKS, 36), (42 * TICKS, 38)}, f"edited drums instead of drums.mid: {sorted(got)}")
+
+    # the stored .gp counts the edits as inputs, and the backup a reset leaves (dated then) too
+    def redone(touch):
+        before = stored.stat().st_mtime_ns
+        touch()
+        export_gp.export_song(song_dir)
+        return stored.stat().st_mtime_ns != before
+    future = lambda path, s: os.utime(path, ns=(stored.stat().st_mtime_ns + s * 10 ** 9,) * 2)  # noqa: E731
+    expect(not redone(lambda: None), "edited: an up-to-date .gp should be kept")
+    expect(redone(lambda: future(tdir / "bass.edited.json", 5)), "edited: the .gp should be redone after an edit")
+    os.utime(tdir / "bass.edited.json", ns=(stored.stat().st_mtime_ns - 10 ** 10,) * 2)
+    backup = tdir / "bass.edited-20261206-120000.json"
+    expect(redone(lambda: ((tdir / "bass.edited.json").replace(backup), future(backup, 10))),
+           "edited: the .gp should be redone after a reset")
+    for path in [backup, *tdir.glob("*.edited.json")]:
+        path.unlink()
 
 
 def check_command_line(song_dir):

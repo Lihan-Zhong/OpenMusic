@@ -42,6 +42,9 @@ Clean-up on top of transcribe.py: notes softer than GHOST_VELOCITY x the track's
 the polyphonic stems so are overtone ghosts (a softer note an octave, a twelfth, two octaves, ... above a note
 sounding at the same time). Notes the instrument cannot play are dropped too; a guitar or bass part with
 enough low D / D# notes gets drop-D tuning instead.
+Notes fixed by hand in the practice player (transcription/<stem>.edited.json, saved by the workbench; drums too)
+are used instead of the automatic ones. The notes the user added or changed (those not in <stem>.notes.json) are
+never dropped as soft or overtone notes, and an edited piano or other track is written however few notes it has.
 Frets: dynamic programming over the chords of a track, with the fretting hand at a position p covering frets
 p..p+MAX_SPAN: each chord is played on distinct strings with all fretted notes inside the window, and the path
 minimises hand movement (cheaper after longer notes), then a slight preference for low positions and for
@@ -140,13 +143,16 @@ FIFTHS = {"major": dict(C=0, G=1, D=2, A=3, E=4, B=5, **{"F#": 6, "C#": 7}, F=-1
 
 # ---------- notes ----------
 
-def drop_ghosts(notes, polyphonic):
+def drop_ghosts(notes, polyphonic, keep=frozenset()):
     """Notes [(start_s, end_s, pitch, velocity)] without the soft ones and, if polyphonic, the overtone
-    ghosts; and how many of each were dropped."""
+    ghosts; and how many of each were dropped. Notes in keep (added or changed by hand in the practice player)
+    always stay, and the loud level is taken from the others."""
     if not notes:
         return [], 0, 0
-    floor = GHOST_VELOCITY * np.percentile([n[3] for n in notes], 95)
-    loud = [n for n in notes if n[3] >= floor]
+    mine = (lambda n: tuple(n) in keep) if keep else (lambda n: False)
+    auto = [n[3] for n in notes if not mine(n)]
+    floor = GHOST_VELOCITY * np.percentile(auto, 95) if auto else 0
+    loud = [n for n in notes if n[3] >= floor or mine(n)]
     if not polyphonic:
         return loud, len(notes) - len(loud), 0
     loud.sort()
@@ -155,8 +161,8 @@ def drop_ghosts(notes, polyphonic):
     kept = []
     for a, b, p, v in loud:
         lo, hi = np.searchsorted(starts, a - longest), np.searchsorted(starts, b)
-        ghost = any(q[2] in [p - k for k in OVERTONES] and v <= OVERTONE_RATIO * q[3]
-                    and min(b, q[1]) - max(a, q[0]) >= 0.5 * (b - a) for q in loud[lo:hi])
+        ghost = not mine((a, b, p, v)) and any(q[2] in [p - k for k in OVERTONES] and v <= OVERTONE_RATIO * q[3]
+                                               and min(b, q[1]) - max(a, q[0]) >= 0.5 * (b - a) for q in loud[lo:hi])
         if not ghost:
             kept.append((a, b, p, v))
     return kept, len(notes) - len(loud), len(loud) - len(kept)
@@ -637,15 +643,27 @@ def split_name(name):
 
 
 def read_notes(song_dir):
-    """{stem: (notes, method text)} for the transcribed stems; drums from transcription/drums.mid."""
+    """{stem: (notes, method text)} for the transcribed stems; drums from transcription/drums.mid. A stem whose
+    notes were fixed by hand in the practice player (transcription/<stem>.edited.json) gets those, as
+    (notes, method text, mine): mine are the notes added or changed by hand, those not in <stem>.notes.json."""
     out, tdir = {}, song_dir / "transcription"
-    for stem in TRACKS:
-        path = tdir / f"{stem}.notes.json"
-        if path.is_file():
-            data = json.loads(path.read_text(encoding="utf-8"))
+    read = lambda path: json.loads(path.read_text(encoding="utf-8"))  # noqa: E731
+    for stem in (*TRACKS, "drums"):
+        auto, edited = tdir / f"{stem}.notes.json", tdir / f"{stem}.edited.json"
+        if edited.is_file():
+            data = read(edited)
+            notes = [tuple(n) for n in data.get("notes") or []]
+            if stem == "drums":   # hits, as drum_hits reads them from drums.mid
+                out[stem] = ([(s, s, p, v) for s, _, p, v in notes], data.get("method", ""), set())
+                continue
+            known = {tuple(n) for n in read(auto).get("notes") or []} if auto.is_file() else set()
+            out[stem] = (notes, data.get("method", ""), {n for n in notes if n not in known})
+        elif stem == "drums":
+            if (tdir / "drums.mid").is_file():
+                out["drums"] = (drum_hits(tdir / "drums.mid"), "transcription/drums.mid")
+        elif auto.is_file():
+            data = read(auto)
             out[stem] = ([tuple(n) for n in data.get("notes") or []], data.get("method", ""))
-    if (tdir / "drums.mid").is_file():
-        out["drums"] = (drum_hits(tdir / "drums.mid"), "transcription/drums.mid")
     return out
 
 
@@ -661,7 +679,7 @@ def song_bars(analysis, stems):
     before it (Guitar Pro's frame padding)."""
     knots, signatures, tempo_note = tempo_map(analysis)
     duration = float((analysis or {}).get("duration_s") or 0)
-    last_note = max((n[1] for notes, _ in stems.values() for n in notes), default=0.0)
+    last_note = max((n[1] for notes, *_ in stems.values() for n in notes), default=0.0)
     bars = bar_list(signatures, float(seconds_to_beats(max(duration, last_note), knots)))
     if len(knots) > 2 and knots[1][1] > 0:          # MIDI beats 0..lead come before the first analysis beat
         (first, lead), (t2, b2) = knots[1], knots[2]
@@ -710,19 +728,20 @@ def build_song(song_dir, analysis, stems):
               "Rhythm on a grid of 16ths and 8th-note triplets (drums: 32nds for quick double strokes); "
               "ghost and overtone notes dropped."]
     for stem in [s for s in ORDER if s in stems]:
-        notes, method = stems[stem]
+        notes, method, *mine = stems[stem]   # mine: notes fixed by hand in the player (read_notes)
+        edited, mine = bool(mine), (mine or [frozenset()])[0]
         drums = stem == "drums"
         settings = TRACKS.get(stem, dict(name="Drums", strings=DRUM_STRINGS, span=None, optional=False))
         n_in = len(notes)
         quiet = overtones = 0
         if not drums:
-            notes, quiet, overtones = drop_ghosts(notes, stem in POLYPHONIC)
+            notes, quiet, overtones = drop_ghosts(notes, stem in POLYPHONIC, keep=mine)
         strings, drop_d = (DRUM_STRINGS, False) if drums else tuning(notes, settings)
         if not drums:
             lo, hi = strings[-1], strings[0] + settings["frets"]
             notes = [n for n in notes if lo <= n[2] <= hi]
         out_of_range = n_in - quiet - overtones - len(notes)
-        if not notes or (settings["optional"] and len(notes) < MIN_TRACK_NOTES):
+        if not notes or (settings["optional"] and len(notes) < MIN_TRACK_NOTES and not edited):
             report["tracks"][stem] = {"skipped": f"{len(notes)} notes left of {n_in}"}
             continue
         onsets = seconds_to_beats([n[0] for n in notes], knots)
@@ -743,7 +762,7 @@ def build_song(song_dir, analysis, stems):
             "out_of_range": out_of_range, "unplayable": unplayable, "notes": written, "chords": len(groups),
             "triplet_beats": int(np.sum(grid == TRIPLET)), "fine_beats": int(np.sum(grid == FINE)), "drop_d": drop_d,
             "max_span": max(map(fret_span, played), default=0) if settings["span"] is not None else None,
-            "tuning": strings}
+            "tuning": strings, "edited": edited}
         notice.append(f"{settings['name']}: {method}"[:250])
     if not song.tracks:
         return None, report
@@ -861,7 +880,9 @@ def export_song(song_dir, force=False, audio_mode="stems", audio_stems=AUDIO_STE
     if out is None:
         out = tdir / f"{song_dir.name}.gp"
         (tdir / f"{song_dir.name}.gp5").unlink(missing_ok=True)   # written by earlier versions
-        inputs = list(tdir.glob("*.notes.json")) + [tdir / "drums.mid", song_dir / "analysis.json"]
+        # the notes fixed by hand in the player too, and the backup a reset leaves (dated then): either is newer
+        inputs = list(tdir.glob("*.notes.json")) + list(tdir.glob("*.edited*.json"))
+        inputs += [tdir / "drums.mid", song_dir / "analysis.json"]
         inputs += (stem_paths(song_dir, audio_stems).values() if audio_mode == "stems"
                    else [original_path(song_dir)] * bool(audio_mode == "original" and original_path(song_dir)))
         if not force and up_to_date(out, inputs):
@@ -901,6 +922,7 @@ def export_song(song_dir, force=False, audio_mode="stems", audio_stems=AUDIO_STE
         extra = f", {r['fine_beats']} beats in 32nds" if r["fine_beats"] else ""
         extra += ", drop D" if r["drop_d"] else ""
         extra += ", muted" if stem in MUTED else ""
+        extra += ", fixed by hand in the player" if r["edited"] else ""
         extra += f", widest chord {r['max_span']} frets" if r["max_span"] is not None else ""
         print(f"  {stem}: {r['notes']} notes in {r['chords']} onsets, {r['triplet_beats']} triplet beats; dropped "
               f"{r['quiet']} soft, {r['overtones']} overtone, {r['out_of_range']} out of range, "

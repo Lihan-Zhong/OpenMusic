@@ -28,6 +28,9 @@ committed time map:
   ux     a shaky click seeks, drags end at the mouse, A / B keys, the loop readout, double-click clears the loop,
          focus (slider arrows, Enter in a number box), the trainer gives the speed back, 原调, speed-region hint,
          the language link keeps the song, the restored-settings notice and 本曲恢复默认
+  edit   允许编辑 (from the workbench only): add, move, resize, delete and undo notes with the mouse and keys,
+         snapped to 16ths; saved through POST /api/notes (a stand-in here); the view holds still and turns a page
+         while playing; every drum piece while editing; 恢复自动识别 and ⌘Z / Ctrl+Z after it
   --cpu  6 real stems rendered offline: CPU share, and magnitude-spectrogram fidelity of each stem (alone,
          soloed, and summed) against the time-warped original, which is fair to a phase vocoder
 Exit code 1 if a check fails.
@@ -174,10 +177,12 @@ def serve(root, port=PORT):
         srv.server_close()
 
 
-def open_page(browser, url, problems, viewport=(1280, 900)):
+def open_page(browser, url, problems, viewport=(1280, 900), routes=None):
     page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
     page.on("console", lambda m: problems.append(f"console.{m.type}: {m.text}") if m.type in ("error", "warning") else None)
     page.on("pageerror", lambda e: problems.append(f"pageerror: {e}"))
+    for pattern, handler in (routes or {}).items():   # stand-ins for the workbench's endpoints
+        page.route(pattern, handler)
     page.goto(url)
     page.wait_for_function("document.documentElement.dataset.ready === '1' || document.getElementById('status').classList.contains('err')",
                            timeout=180000)
@@ -931,10 +936,146 @@ def run_ux(browser, base, problems):
     return res, checks
 
 
+def notes_stand_in(calls):
+    """The workbench's POST /api/notes as the player sees it: every request is kept in calls."""
+    def answer(route):
+        body = json.loads(route.request.post_data or "{}") | {"header": route.request.headers.get("x-openmusic")}
+        calls.append(body)
+        action, stem = body.get("action"), body.get("stem")
+        reply = ({"edited": [], "midi": {"guitar": "transcription/guitar.mid"}} if action == "list"
+                 else {"ok": True, "midi": f"transcription/{stem}.edited.mid"} if action == "save"
+                 else {"ok": True, "midi": "transcription/guitar.mid"})
+        route.fulfill(status=200, body=json.dumps(reply), headers={"Content-Type": "application/json"})
+    return answer
+
+
+def run_edit(browser, base, problems):
+    """允许编辑, opened from the workbench: notes added, moved, resized, deleted and undone on the roll."""
+    calls = []
+    page = open_page(browser, f"{base}player.html?song=sync&from=workbench", problems,
+                     routes={"**/api/notes": notes_stand_in(calls)})
+    js = page.evaluate
+    res = {"list": [c for c in calls if c.get("action") == "list"][:1]}
+    try:                                                 # once the roll's notes are in
+        page.wait_for_function("() => !document.getElementById('edit-box').hidden", timeout=5000)
+        res["edit_box_shown"] = True
+    except Exception:
+        res["edit_box_shown"] = False
+    js("() => { const tr = window.player.tr; tr.pause(); tr.seek(10); }")    # a 10 s roll: the view is 7.5-17.5 s
+    page.wait_for_timeout(200)
+    page.check("#edit")
+    page.wait_for_timeout(200)
+    detail = "document.getElementById('detail')"
+    t0 = float(js(f"() => {detail}.dataset.t0"))
+    lo, hi = map(int, js(f"() => {detail}.dataset.range").split("-"))
+    box = page.locator("#detail").bounding_box()
+    top = 18 + 26 + 4                                   # the ruler, the chord lane and a gap
+    row = (box["height"] - top) / (hi - lo + 1)
+    X = lambda t: box["x"] + (t - t0) / 10 * box["width"]  # noqa: E731
+    Y = lambda p: box["y"] + top + (hi - p + 0.5) * row  # noqa: E731
+    notes = lambda: js("() => window.player.ui.rollNotes().notes.map(n => n.slice())")  # noqa: E731
+    auto = notes()
+    near = {n[2] for n in auto if n[0] < 12.6 and n[1] > 11.0}
+    p = next(q for q in range(lo + 1, hi - 2) if not {q, q + 1, q + 2} & near)   # rows free around 11-12.6 s
+
+    def drag(a, b, steps=8):
+        page.mouse.move(*a)
+        page.mouse.down()
+        for k in range(1, steps + 1):
+            page.mouse.move(a[0] + (b[0] - a[0]) * k / steps, a[1] + (b[1] - a[1]) * k / steps)
+        page.mouse.up()
+        page.wait_for_timeout(100)
+    added = lambda: [n for n in notes() if n not in auto]  # noqa: E731
+    page.mouse.click(X(11.3), Y(p))                     # empty space: a note on the 16th before the mouse
+    res["added"] = added()
+    drag((X(11.28), Y(p)), (X(12.28), Y(p + 2)))        # a beat later, a whole tone up
+    res["moved"] = added()
+    drag((X(12.375) - 2, Y(p + 2)), (X(12.75), Y(p + 2)))   # its right end: one 16th long -> two 8ths
+    res["resized"] = added()
+    page.keyboard.press("ArrowDown")
+    res["semitone_down"] = added()
+    page.keyboard.press("Delete")
+    res["deleted"] = [len(notes()), added()]
+    page.keyboard.press("Control+z")
+    res["undone"] = added()
+    first = next(n for n in auto if n[0] >= 13)          # a click on a note selects it and changes nothing
+    page.mouse.click(X(first[0] + 0.1), Y(first[2]))
+    res["click_changes_nothing"] = notes() == sorted(auto + res["undone"], key=lambda n: (n[0], n[2]))
+    page.wait_for_timeout(1000)                          # saved 0.6 s after the last change
+    saves = [c for c in calls if c.get("action") == "save"]
+    res["saved"] = {"count": len(saves), "last": saves[-1] if saves else None}
+    res["state"] = js("() => document.getElementById('edit-state').textContent")
+    res["midi_link"] = js("() => document.querySelector('#roll-midi a')?.getAttribute('href')")
+    res["view_held"] = float(js(f"() => {detail}.dataset.t0")) == t0
+    page.mouse.click(X(15.0), box["y"] + 9)              # the ruler still moves the playhead
+    res["ruler_seek"] = round(js("() => window.player.tr.position()"), 2)
+    js("() => { const tr = window.player.tr; tr.seek(17.2); tr.play(); }")   # plays past the view's end: a new page
+    page.wait_for_timeout(1500)
+    js("() => window.player.tr.pause()")
+    res["page_turn"] = [t0, float(js(f"() => {detail}.dataset.t0")), round(js("() => window.player.tr.position()"), 2)]
+    page.once("dialog", lambda d: d.accept())
+    page.click("#edit-reset")
+    page.wait_for_timeout(500)
+    res["reset"] = {"call": [c for c in calls if c.get("action") == "reset"][-1:], "same_as_auto": notes() == auto,
+                    "state": js("() => document.getElementById('edit-state').textContent"),
+                    "midi_link": js("() => document.querySelector('#roll-midi a')?.getAttribute('href')")}
+    page.keyboard.press("Control+z")                     # the edits come back, and are saved again
+    page.wait_for_timeout(1000)
+    res["undo_reset"] = {"added": added(), "saved": [c["notes"] == notes() for c in calls if c.get("action") == "save"][-1:]}
+    js("() => { const r = document.getElementById('roll'); r.value = 'drums'; r.onchange(); }")
+    page.wait_for_timeout(400)
+    res["drum_rows_editing"] = js(f"() => {detail}.dataset.lane")
+    t0 = float(js(f"() => {detail}.dataset.t0"))
+    drum_row = (box["height"] - top) / 9
+    hits = js("() => window.player.ui.rollNotes().notes.length")
+    page.mouse.click(X(t0 + 3.03), box["y"] + top + 0.5 * drum_row)   # the crash row, which nothing plays yet
+    res["drum_added"] = [n for n in js("() => window.player.ui.rollNotes().notes.map(n => n.slice())") if n[2] == 49]
+    res["drum_count"] = js("() => window.player.ui.rollNotes().notes.length") - hits
+    page.uncheck("#edit")
+    page.wait_for_timeout(1000)
+    res["drum_rows_after"] = js(f"() => {detail}.dataset.lane")
+    res["drum_saved"] = [c["stem"] for c in calls if c.get("action") == "save"][-1:]
+    page.close()
+    page = open_page(browser, f"{base}player.html?song=sync", problems)   # a plain file server: no editing
+    res["plain_page_edit_box"] = page.evaluate("() => !document.getElementById('edit-box').hidden")
+    page.close()
+
+    s0 = 11.25                                           # 11.3 s: the 16th before it starts at 11.25
+    want_added = [[s0, s0 + 0.125, p, 90]]
+    checks = {
+        "edit: offered from the workbench, which is asked for the edited stems": res["edit_box_shown"]
+        and res["list"] and res["list"][0]["song"] == "sync" and res["list"][0]["header"] == "1",
+        "edit: a click on empty space adds a 16th on the 16th before the mouse": res["added"] == want_added,
+        "edit: a drag moves the note by a beat and a whole tone, snapped": res["moved"] == [[12.25, 12.375, p + 2, 90]],
+        "edit: dragging the right end resizes it": res["resized"] == [[12.25, 12.75, p + 2, 90]],
+        "edit: ↓ lowers it a semitone, Delete removes it, Ctrl+Z brings it back": res["semitone_down"] == [[12.25, 12.75, p + 1, 90]]
+        and res["deleted"] == [len(auto), []] and res["undone"] == [[12.25, 12.75, p + 1, 90]],
+        "edit: a click on a note only selects it": res["click_changes_nothing"],
+        "edit: saved through /api/notes with the header, the notes as they are": res["saved"]["count"] >= 1
+        and res["saved"]["last"]["stem"] == "guitar" and res["saved"]["last"]["header"] == "1"
+        and sorted(map(tuple, res["saved"]["last"]["notes"])) == sorted(map(tuple, auto + res["undone"])),
+        "edit: marked as edited, the MIDI link points at the edited file": res["state"].startswith("已手动修改")
+        and res["midi_link"].endswith("transcription/guitar.edited.mid"),
+        "edit: the view holds still; the ruler still seeks; playing past it turns a page": res["view_held"]
+        and abs(res["ruler_seek"] - 15.0) < 0.05 and res["page_turn"][1] > res["page_turn"][0] + 5
+        and res["page_turn"][1] < res["page_turn"][2] < res["page_turn"][1] + 10,
+        "edit: 恢复自动识别 brings the automatic notes back, Ctrl+Z the edits": bool(res["reset"]["call"])
+        and res["reset"]["same_as_auto"] and "已手动修改" not in res["reset"]["state"]
+        and res["reset"]["midi_link"].endswith("transcription/guitar.mid")
+        and res["undo_reset"]["added"] == [[12.25, 12.75, p + 1, 90]] and res["undo_reset"]["saved"] == [True],
+        "edit: every drum piece while editing; a hit added on the crash row": res["drum_rows_editing"] == "49 51 46 42 50 47 43 38 36"
+        and res["drum_count"] == 1 and len(res["drum_added"]) == 1 and res["drum_saved"] == ["drums"]
+        and res["drum_rows_after"] == "49 42 38 36",
+        "edit: not offered on a plain file server": not res["plain_page_edit_box"],
+    }
+    return res, checks
+
+
 def run_gp_dialog(browser, base, problems):
     """Opened from the workbench, the player offers a Guitar Pro download with a chosen audio track (POST /api/gp,
     answered here by a stand-in); the default is vocals + guitar + other."""
-    page = open_page(browser, f"{base}player.html?song=sync&from=workbench", problems)
+    page = open_page(browser, f"{base}player.html?song=sync&from=workbench", problems,
+                     routes={"**/api/notes": notes_stand_in([])})
     seen = []
 
     def fake_gp(route):
@@ -1039,6 +1180,8 @@ def main():
                 report["ux"], c = run_ux(browser, base, problems)
                 checks.update(c)
                 report["gp_dialog"], c = run_gp_dialog(browser, base, problems)
+                checks.update(c)
+                report["edit"], c = run_edit(browser, base, problems)
                 checks.update(c)
             if args.cpu:
                 report["cpu"] = run_cpu(browser, base, problems)
